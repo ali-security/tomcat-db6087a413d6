@@ -609,7 +609,8 @@ public class TestUtf8 {
                 'a', (byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80,
                 'a', (byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80,
                 'b' };
-        String expected = "a😀a😀b";
+        String supplementary = new String(Character.toChars(0x1F600));
+        String expected = "a" + supplementary + "a" + supplementary + "b";
 
         ByteBuffer bb = ByteBuffer.wrap(input);
         CharBuffer cb = CharBuffer.allocate(2);
