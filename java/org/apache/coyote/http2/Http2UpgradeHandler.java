@@ -20,9 +20,11 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Queue;
@@ -164,6 +166,23 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
     private int maxConcurrentStreamExecution = Http2Protocol.DEFAULT_MAX_CONCURRENT_STREAM_EXECUTION;
     private AtomicInteger streamConcurrency = null;
     private Queue<StreamRunnable> queuedRunnable = null;
+    /*
+     * The runnables in queuedRunnable indexed by stream ID. The map and the
+     * lists are only ever modified while holding the lock on the map so no
+     * further synchronization is required. This allows the runnables for a
+     * stream to be found without scanning the queue.
+     */
+    private Map<Integer,List<StreamRunnable>> queuedRunnableByStream = null;
+    /*
+     * Streams that are no longer active (so no longer count towards the limit
+     * on the number of active streams) but still have at least one runnable
+     * waiting in queuedRunnable. Modified only while holding the lock on
+     * queuedRunnableByStream. These streams still consume resources so they
+     * are included when enforcing the limit on the number of concurrent
+     * streams.
+     */
+    private final Set<Integer> retainedQueuedStreams =
+            Collections.newSetFromMap(new ConcurrentHashMap<Integer,Boolean>());
 
     // Limits
     private Set<String> allowedTrailerHeaders = Collections.emptySet();
@@ -220,6 +239,7 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
         if (maxConcurrentStreamExecution < localSettings.getMaxConcurrentStreams()) {
             streamConcurrency = new AtomicInteger(0);
             queuedRunnable = new ConcurrentLinkedQueue<>();
+            queuedRunnableByStream = new ConcurrentHashMap<>();
         }
 
         parser = new Http2Parser(connectionId, this, this);
@@ -297,12 +317,18 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
     private void processStreamOnContainerThread(Stream stream) {
         StreamProcessor streamProcessor = new StreamProcessor(this, stream, adapter, socketWrapper);
         streamProcessor.setSslSupport(sslSupport);
-        processStreamOnContainerThread(streamProcessor, SocketEvent.OPEN_READ);
+        processStreamOnContainerThread(streamProcessor, SocketEvent.OPEN_READ, true);
     }
 
 
     void processStreamOnContainerThread(StreamProcessor streamProcessor, SocketEvent event) {
-        StreamRunnable streamRunnable = new StreamRunnable(streamProcessor, event);
+        processStreamOnContainerThread(streamProcessor, event, false);
+    }
+
+
+    void processStreamOnContainerThread(StreamProcessor streamProcessor, SocketEvent event,
+            boolean initial) {
+        StreamRunnable streamRunnable = new StreamRunnable(streamProcessor, event, initial);
         if (streamConcurrency == null) {
             socketWrapper.getEndpoint().getExecutor().execute(streamRunnable);
         } else {
@@ -310,7 +336,95 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
                 increaseStreamConcurrency();
                 socketWrapper.getEndpoint().getExecutor().execute(streamRunnable);
             } else {
-                queuedRunnable.offer(streamRunnable);
+                queueStreamRunnable(streamRunnable);
+            }
+        }
+    }
+
+
+    private void queueStreamRunnable(StreamRunnable streamRunnable) {
+        Stream stream = streamRunnable.getProcessor().getStream();
+        Integer id = stream.getIdentifier();
+        synchronized (queuedRunnableByStream) {
+            List<StreamRunnable> runnables = queuedRunnableByStream.get(id);
+            if (runnables == null) {
+                runnables = new ArrayList<>(2);
+                queuedRunnableByStream.put(id, runnables);
+            }
+            runnables.add(streamRunnable);
+            if (!stream.isActive()) {
+                // Reset or closed before this runnable was queued
+                retainedQueuedStreams.add(id);
+            }
+        }
+        queuedRunnable.offer(streamRunnable);
+    }
+
+
+    /**
+     * Discards a stream that is waiting for an execution slot if that stream
+     * can no longer be processed because it has been reset or closed due to an
+     * error. A reset stream frees its slot in the limit on the number of active
+     * streams so, if the stream were left in the queue, the number of streams
+     * in the queue (and the memory they use) would not be limited. Streams that
+     * have started processing clean-up for themselves so are not affected but,
+     * if they still have work in the queue, they continue to count towards the
+     * limit on the number of concurrent streams until that work has been
+     * processed.
+     *
+     * @param stream the stream that has been reset or closed
+     */
+    void discardQueuedStream(Stream stream) {
+        if (queuedRunnableByStream == null) {
+            return;
+        }
+        Integer id = stream.getIdentifier();
+        StreamRunnable discarded = null;
+        synchronized (queuedRunnableByStream) {
+            List<StreamRunnable> runnables = queuedRunnableByStream.get(id);
+            if (runnables == null) {
+                return;
+            }
+            StreamRunnable initial = null;
+            for (StreamRunnable streamRunnable : runnables) {
+                if (streamRunnable.isInitial()) {
+                    initial = streamRunnable;
+                    break;
+                }
+            }
+            if (initial == null || !queuedRunnable.remove(initial)) {
+                // Processing has started (or is about to). The processor will
+                // perform the clean-up.
+                retainedQueuedStreams.add(id);
+                return;
+            }
+            // Processing of this stream will never start so no event for it
+            // can be processed
+            for (StreamRunnable streamRunnable : runnables) {
+                queuedRunnable.remove(streamRunnable);
+            }
+            // Any event queued for this stream was only retained until it was
+            // processed
+            retainedQueuedStreams.remove(id);
+            queuedRunnableByStream.remove(id);
+            discarded = initial;
+        }
+
+        // Perform the clean-up that would have been performed by the processor
+        discarded.getProcessor().recycle();
+    }
+
+
+    private void removeFromQueueIndex(StreamRunnable streamRunnable) {
+        Integer id = streamRunnable.getProcessor().getStream().getIdentifier();
+        synchronized (queuedRunnableByStream) {
+            List<StreamRunnable> runnables = queuedRunnableByStream.get(id);
+            if (runnables != null) {
+                runnables.remove(streamRunnable);
+                if (runnables.isEmpty()) {
+                    retainedQueuedStreams.remove(id);
+                    queuedRunnableByStream.remove(id);
+                }
             }
         }
     }
@@ -501,6 +615,7 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
         if (getStreamConcurrency() < maxConcurrentStreamExecution) {
             StreamRunnable streamRunnable = queuedRunnable.poll();
             if (streamRunnable != null) {
+                removeFromQueueIndex(streamRunnable);
                 increaseStreamConcurrency();
                 socketWrapper.getEndpoint().getExecutor().execute(streamRunnable);
             }
@@ -1040,6 +1155,19 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
             // longer required (also notifies any threads waiting for allocations).
             stream.receiveReset(Http2Error.CANCEL.getCode());
         }
+        /*
+         * Streams that are waiting to start processing never will so release
+         * them. Events queued for streams that have started processing must
+         * still be processed as that is what cleans up the processor so those
+         * remain in the queue and are executed as slots become available.
+         */
+        if (queuedRunnable != null) {
+            for (StreamRunnable streamRunnable : queuedRunnable) {
+                if (streamRunnable.isInitial()) {
+                    discardQueuedStream(streamRunnable.getProcessor().getStream());
+                }
+            }
+        }
         try {
             socketWrapper.close();
         } catch (IOException ioe) {
@@ -1570,7 +1698,8 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
                 // the headers started. The limit is only enforced once all
                 // of the headers have been read (and decoded) so the HPACK
                 // state remains consistent if the stream is refused.
-                if (localSettings.getMaxConcurrentStreams() < activeRemoteStreamCount.get()) {
+                if (localSettings.getMaxConcurrentStreams() < activeRemoteStreamCount.get() +
+                        retainedQueuedStreams.size()) {
                     decrementActiveRemoteStreamCount(stream);
                     // Ignoring maxConcurrentStreams increases the overhead count
                     increaseOverheadCount(overheadCountFactor);
@@ -1603,6 +1732,8 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
         if (active) {
             decrementActiveRemoteStreamCount(stream);
         }
+        // If processing of this stream has not started, it never will
+        discardQueuedStream(stream);
     }
 
 

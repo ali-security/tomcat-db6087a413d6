@@ -681,6 +681,8 @@ public class Stream extends AbstractStream implements HeaderEmitter {
         if (inputBuffer != null) {
             inputBuffer.receiveReset();
         }
+        // If processing of this stream has not started, it never will
+        handler.discardQueuedStream(this);
     }
 
 
