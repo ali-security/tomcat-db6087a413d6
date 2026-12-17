@@ -26,6 +26,7 @@ import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.Enumeration;
 import java.util.Locale;
 
 import javax.net.ssl.KeyManager;
@@ -43,6 +44,9 @@ import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
+import org.junit.Assert;
+import org.junit.Assume;
+
 import org.apache.catalina.Context;
 import org.apache.catalina.authenticator.SSLAuthenticator;
 import org.apache.catalina.connector.Connector;
@@ -53,6 +57,7 @@ import org.apache.catalina.startup.Tomcat;
 import org.apache.tomcat.util.descriptor.web.LoginConfig;
 import org.apache.tomcat.util.descriptor.web.SecurityCollection;
 import org.apache.tomcat.util.descriptor.web.SecurityConstraint;
+import org.apache.tomcat.util.net.openssl.OpenSSLImplementation;
 
 public final class TesterSupport {
 
@@ -67,6 +72,10 @@ public final class TesterSupport {
     public static final String JKS_KEY_PASS = "tomcatpass";
     public static final String LOCALHOST_CERT_PEM = SSL_DIR + "localhost-cert.pem";
     public static final String LOCALHOST_KEY_PEM = SSL_DIR + "localhost-key.pem";
+    public static final String CA_CERT_PEM = SSL_DIR + CA_ALIAS + "-cert.pem";
+    public static final String CLIENT_CRL_JKS = SSL_DIR + "user2-crl.jks";
+    public static final String EMPTY_CRL = SSL_DIR + "empty-crl.pem";
+    public static final String POPULATED_CRL = SSL_DIR + "populated-crl.pem";
 
     public static final String ROLE = "testrole";
 
@@ -78,8 +87,17 @@ public final class TesterSupport {
         initSsl(tomcat, LOCALHOST_JKS, null, null);
     }
 
+    public static void initSsl(Tomcat tomcat, boolean opensslTrust) {
+        initSsl(tomcat, LOCALHOST_JKS, null, null, opensslTrust);
+    }
+
     protected static void initSsl(Tomcat tomcat, String keystore,
             String keystorePass, String keyPass) {
+        initSsl(tomcat, keystore, keystorePass, keyPass, false);
+    }
+
+    protected static void initSsl(Tomcat tomcat, String keystore,
+            String keystorePass, String keyPass, boolean opensslTrust) {
 
         String protocol = tomcat.getConnector().getProtocolHandlerClassName();
         if (protocol.indexOf("Apr") == -1) {
@@ -97,9 +115,14 @@ public final class TesterSupport {
                 new File(keystore);
             connector.setAttribute("keystoreFile",
                     keystoreFile.getAbsolutePath());
-            File truststoreFile = new File(CA_JKS);
-            connector.setAttribute("truststoreFile",
-                    truststoreFile.getAbsolutePath());
+            if (opensslTrust) {
+                connector.setAttribute("SSLCACertificateFile",
+                        new File(CA_CERT_PEM).getAbsolutePath());
+            } else {
+                File truststoreFile = new File(CA_JKS);
+                connector.setAttribute("truststoreFile",
+                        truststoreFile.getAbsolutePath());
+            }
             if (keystorePass != null) {
                 connector.setAttribute("keystorePass", keystorePass);
             }
@@ -115,15 +138,40 @@ public final class TesterSupport {
                     LOCALHOST_KEY_PEM);
             tomcat.getConnector().setAttribute("SSLCertificateKeyFile",
                     keystoreFile.getAbsolutePath());
+            if (opensslTrust) {
+                tomcat.getConnector().setAttribute("SSLCACertificateFile",
+                        new File(CA_CERT_PEM).getAbsolutePath());
+            }
         }
         tomcat.getConnector().setSecure(true);
         tomcat.getConnector().setProperty("SSLEnabled", "true");
     }
 
+    public static void configureSSLImplementation(Tomcat tomcat, String sslImplementationName, boolean useOpenSSL) {
+        String protocol = tomcat.getConnector().getProtocolHandlerClassName();
+        if (protocol.contains("Apr")) {
+            // Only run for OpenSSL to avoid running the test multiple times
+            Assume.assumeTrue("With APR, only run for OpenSSL", OpenSSLImplementation.class.getName().equals(sslImplementationName));
+            // If APR is being used, the listener will have been configured in TomcatBaseTest.setUp()
+        } else {
+            if (useOpenSSL) {
+                AprLifecycleListener listener = new AprLifecycleListener();
+                Assume.assumeTrue(AprLifecycleListener.isAprAvailable());
+                StandardServer server = (StandardServer) tomcat.getServer();
+                server.addLifecycleListener(listener);
+            }
+            Assert.assertTrue(tomcat.getConnector().setProperty("sslImplementationName", sslImplementationName));
+        }
+    }
+
     protected static KeyManager[] getUser1KeyManagers() throws Exception {
+        return getUserKeyManagers(CLIENT_JKS);
+    }
+
+    protected static KeyManager[] getUserKeyManagers(String keyStore) throws Exception {
         KeyManagerFactory kmf = KeyManagerFactory.getInstance(
                 KeyManagerFactory.getDefaultAlgorithm());
-        kmf.init(getKeyStore(CLIENT_JKS), JKS_PASS.toCharArray());
+        kmf.init(getKeyStore(keyStore), JKS_PASS.toCharArray());
         KeyManager[] managers = kmf.getKeyManagers();
         KeyManager manager;
         for (int i=0; i < managers.length; i++) {
@@ -145,9 +193,13 @@ public final class TesterSupport {
     }
 
     protected static void configureClientSsl() {
+        configureClientSsl(CLIENT_JKS);
+    }
+
+    public static void configureClientSsl(String keyStore) {
         try {
             SSLContext sc = SSLContext.getInstance("TLS");
-            sc.init(TesterSupport.getUser1KeyManagers(),
+            sc.init(TesterSupport.getUserKeyManagers(keyStore),
                     TesterSupport.getTrustManagers(),
                     null);
             javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(sc.getSocketFactory());
@@ -199,7 +251,11 @@ public final class TesterSupport {
     }
 
     protected static void configureClientCertContext(Tomcat tomcat) {
-        TesterSupport.initSsl(tomcat);
+        configureClientCertContext(tomcat, false, CLIENT_JKS);
+    }
+
+    public static void configureClientCertContext(Tomcat tomcat, boolean useOpenSSLTrust, String... keyStores) {
+        TesterSupport.initSsl(tomcat, useOpenSSLTrust);
 
         // Need a web application with a protected and unprotected URL
         // No file system docBase required
@@ -229,17 +285,25 @@ public final class TesterSupport {
             // Ignore
         }
 
-        String cn = "NOTFOUND";
-        try {
-            KeyStore ks = getKeyStore(CLIENT_JKS);
-            X509Certificate cert = (X509Certificate)ks.getCertificate(CLIENT_ALIAS);
-            cn = cert.getSubjectDN().getName();
-        } catch (Exception ex) {
-            // Ignore
-        }
+        // Add the user for each certificate in each key store to the realm and assign each user the standard role
+        for (String keyStore : keyStores) {
+            String cn = "NOTFOUND";
+            try {
+                KeyStore ks = getKeyStore(keyStore);
+                Enumeration<String> aliases = ks.aliases();
+                while (aliases.hasMoreElements()) {
+                    String alias = aliases.nextElement();
+                    X509Certificate cert = (X509Certificate)ks.getCertificate(alias);
+                    cn = cert.getSubjectDN().getName();
 
-        realm.addUser(cn, "not used");
-        realm.addUserRole(cn, ROLE);
+                    realm.addUser(cn, "not used");
+                    realm.addUserRole(cn, ROLE);
+                }
+            } catch (Exception ex) {
+                // Ignore
+            }
+
+        }
         ctx.setRealm(realm);
 
         // Configure the authenticator
