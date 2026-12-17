@@ -34,6 +34,7 @@ import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.tomcat.unittest.TesterContext;
 import org.apache.tomcat.unittest.TesterRequest;
 import org.apache.tomcat.unittest.TesterResponse;
+import org.apache.tomcat.util.buf.MessageBytes;
 import org.apache.tomcat.util.descriptor.web.SecurityCollection;
 import org.apache.tomcat.util.descriptor.web.SecurityConstraint;
 
@@ -870,5 +871,97 @@ public class TestRealmBase {
         request.setUserPrincipal(gp99);
         Assert.assertFalse(mapRealm.hasResourcePermission(
                 request, response, constraintsPost, null));
+    }
+
+
+    /*
+     * A security constraint mapped to the context root using the special URL
+     * pattern of "" must be applied to requests for the context root.
+     */
+    @Test
+    public void testContextRootConstraint() throws IOException {
+        doTestContextRootConstraint("/");
+    }
+
+
+    @Test
+    public void testContextRootConstraintEmptyPath() throws IOException {
+        doTestContextRootConstraint("");
+    }
+
+
+    @Test
+    public void testContextRootConstraintNotAppliedToOtherPaths() throws IOException {
+        TesterMapRealm mapRealm = new TesterMapRealm();
+        TesterRequest request = createRequest("/foo");
+        request.setMethod("GET");
+        Context context = request.getContext();
+        context.addSecurityRole(ROLE1);
+        context.addConstraint(createContextRootConstraint());
+        request.getMappingData().context = context;
+
+        Assert.assertNull(mapRealm.findSecurityConstraints(request, context));
+    }
+
+
+    private void doTestContextRootConstraint(String requestPath) throws IOException {
+        TesterMapRealm mapRealm = new TesterMapRealm();
+
+        // Set up the mock request and response
+        TesterRequest request = createRequest(requestPath);
+        request.setMethod("GET");
+        Response response = new TesterResponse();
+        Context context = request.getContext();
+        context.addSecurityRole(ROLE1);
+        context.addConstraint(createContextRootConstraint());
+        request.getMappingData().context = context;
+
+        SecurityConstraint[] constraints =
+                mapRealm.findSecurityConstraints(request, context);
+
+        // The constraint for the context root must be found
+        Assert.assertNotNull(constraints);
+        Assert.assertEquals(1, constraints.length);
+
+        // Unauthenticated access must be denied
+        request.setUserPrincipal(null);
+        Assert.assertFalse(mapRealm.hasResourcePermission(
+                request, response, constraints, null));
+
+        // A user without the required role must be denied
+        List<String> userRoles2 = new ArrayList<>();
+        userRoles2.add(ROLE2);
+        request.setUserPrincipal(new GenericPrincipal(USER2, PWD, userRoles2));
+        Assert.assertFalse(mapRealm.hasResourcePermission(
+                request, response, constraints, null));
+
+        // A user with the required role must be allowed
+        List<String> userRoles1 = new ArrayList<>();
+        userRoles1.add(ROLE1);
+        request.setUserPrincipal(new GenericPrincipal(USER1, PWD, userRoles1));
+        Assert.assertTrue(mapRealm.hasResourcePermission(
+                request, response, constraints, null));
+    }
+
+
+    private static SecurityConstraint createContextRootConstraint() {
+        SecurityConstraint constraint = new SecurityConstraint();
+        constraint.addAuthRole(ROLE1);
+        SecurityCollection collection = new SecurityCollection();
+        collection.addPatternDecoded("");
+        constraint.addCollection(collection);
+        return constraint;
+    }
+
+
+    private static TesterRequest createRequest(final String requestPath) {
+        return new TesterRequest() {
+            @Override
+            public MessageBytes getRequestPathMB() {
+                MessageBytes result = MessageBytes.newInstance();
+                result.setString(requestPath);
+                return result;
+            }
+        };
     }
 }
