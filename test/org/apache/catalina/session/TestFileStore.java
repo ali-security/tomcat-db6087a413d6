@@ -94,6 +94,44 @@ public class TestFileStore extends LoggingBaseTest {
     }
 
 
+    /*
+     * The canonical path of the session file must be tested as a path rather
+     * than as a String. A sibling directory whose name starts with the name of
+     * the storage directory (store -> store-other) is outside of the storage
+     * directory.
+     */
+    @Test
+    public void testLoadSiblingDirectoryWithCommonPrefix() throws Exception {
+        File sibling = new File(getTemporaryDirectory(), "store-other");
+        File outside = createOutsideSession(sibling, "outside");
+
+        Session session = store.load("../store-other/outside");
+        Assert.assertNull(session);
+        Assert.assertTrue(outside.isFile());
+    }
+
+
+    @Test
+    public void testRemoveSiblingDirectoryWithCommonPrefix() throws Exception {
+        File sibling = new File(getTemporaryDirectory(), "store-other");
+        File outside = createOutsideSession(sibling, "outside");
+
+        store.remove("../store-other/outside");
+        Assert.assertTrue(outside.isFile());
+    }
+
+
+    @Test
+    public void testSaveSiblingDirectoryWithCommonPrefix() throws Exception {
+        File sibling = new File(getTemporaryDirectory(), "store-other");
+        Assert.assertTrue(sibling.mkdirs());
+        File outside = new File(sibling, "saved" + FILE_EXT);
+
+        saveSession(store, "../store-other/saved");
+        Assert.assertFalse(outside.exists());
+    }
+
+
     private File createOutsideSession(File dir, String id) throws Exception {
         FileStore outsideStore = createStore(dir);
         saveSession(outsideStore, id);
