@@ -18,6 +18,7 @@ package org.apache.catalina.valves.rewrite;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -807,6 +808,74 @@ public class TestRewriteValve extends TomcatBaseTest {
         Assert.assertTrue(body, body.contains("PATH-INFO: /" +
                 URLDecoder.decode(expectedSegment, "UTF-8")));
         Assert.assertTrue(body, body.contains("REQUEST-QUERY-STRING: " + expectedQueryString));
+    }
+
+
+    @Test
+    public void testOrCondDoesNotSkipNonOrCond() throws Exception {
+        doTestOrCond("/other", HttpServletResponse.SC_OK);
+    }
+
+
+    @Test
+    public void testOrCondAppliesNonOrCond() throws Exception {
+        doTestOrCond("/admin", HttpServletResponse.SC_FOUND);
+    }
+
+
+    private void doTestOrCond(String request, int expectedStatus) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        RewriteValve rewriteValve = new RewriteValve();
+        ctx.getPipeline().addValve(rewriteValve);
+
+        rewriteValve.setConfiguration(
+                "RewriteCond %{HTTP_HOST} localhost [OR]\n" +
+                        "RewriteCond %{HTTP_HOST} 127.0.0.1\n" +
+                        "RewriteCond %{REQUEST_URI} ^/admin\n" +
+                "RewriteRule ^(.*) /blocked$1 [R]");
+
+        Tomcat.addServlet(ctx, "snoop", new SnoopServlet());
+        ctx.addServletMappingDecoded("/other", "snoop");
+        ctx.addServletMappingDecoded("/admin", "snoop");
+
+        tomcat.start();
+
+        ByteChunk res = new ByteChunk();
+        int rc = getUrlNoRedirect("http://localhost:" + getPort() + request, res);
+
+        Assert.assertEquals(expectedStatus, rc);
+
+        if (expectedStatus == HttpServletResponse.SC_OK) {
+            res.setCharset(StandardCharsets.UTF_8);
+            String body = res.toString();
+            Assert.assertTrue(body, body.contains("REQUEST-URI: " + request));
+        }
+    }
+
+
+    private static int getUrlNoRedirect(String path, ByteChunk out) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(path).openConnection();
+        try {
+            connection.setUseCaches(false);
+            connection.setInstanceFollowRedirects(false);
+            int rc = connection.getResponseCode();
+            if (rc == HttpServletResponse.SC_OK) {
+                try (InputStream is = connection.getInputStream()) {
+                    byte[] buf = new byte[2048];
+                    int n;
+                    while ((n = is.read(buf)) > 0) {
+                        out.append(buf, 0, n);
+                    }
+                }
+            }
+            return rc;
+        } finally {
+            connection.disconnect();
+        }
     }
 
 
