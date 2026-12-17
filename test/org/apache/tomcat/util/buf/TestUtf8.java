@@ -563,6 +563,76 @@ public class TestUtf8 {
     }
 
 
+    /*
+     * A supplementary character (encoded with 4 bytes) that does not fit in
+     * the space remaining in the output buffer must trigger an overflow that
+     * retains the characters already decoded and consumes none of the bytes of
+     * the supplementary character.
+     */
+    @Test
+    public void testOverflowWithSupplementaryCharacter() {
+        CharsetDecoder decoder = new Utf8Decoder();
+        // 'a' followed by U+1F600 (F0 9F 98 80)
+        byte[] input = new byte[] {
+                'a', (byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80 };
+        ByteBuffer bb = ByteBuffer.wrap(input);
+        CharBuffer cb = CharBuffer.allocate(2);
+
+        CoderResult cr = decoder.decode(bb, cb, true);
+
+        Assert.assertTrue(cr.isOverflow());
+        Assert.assertEquals(1, bb.position());
+        Assert.assertEquals(1, cb.position());
+        Assert.assertEquals('a', cb.get(0));
+
+        cb.clear();
+        cr = decoder.decode(bb, cb, true);
+
+        Assert.assertTrue(cr.isUnderflow());
+        Assert.assertEquals(input.length, bb.position());
+        Assert.assertEquals(2, cb.position());
+        Assert.assertEquals('\uD83D', cb.get(0));
+        Assert.assertEquals('\uDE00', cb.get(1));
+    }
+
+
+    /*
+     * Callers that use a fixed size output buffer empty it each time an
+     * overflow is reported and then continue decoding. An overflow that does
+     * not report progress results in an infinite loop.
+     */
+    @Test
+    public void testOverflowWithSupplementaryCharacterFixedSizeBuffer() {
+        CharsetDecoder decoder = new Utf8Decoder();
+        // 'a', U+1F600, 'a', U+1F600, 'b'
+        byte[] input = new byte[] {
+                'a', (byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80,
+                'a', (byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80,
+                'b' };
+        String expected = "a😀a😀b";
+
+        ByteBuffer bb = ByteBuffer.wrap(input);
+        CharBuffer cb = CharBuffer.allocate(2);
+        StringBuilder result = new StringBuilder();
+
+        // Limit the iterations so a lack of progress fails the test rather than
+        // looping forever
+        int iterations = 0;
+        CoderResult cr;
+        do {
+            cr = decoder.decode(bb, cb, true);
+            cb.flip();
+            result.append(cb);
+            cb.clear();
+            iterations++;
+        } while (cr.isOverflow() && iterations < 100);
+
+        Assert.assertTrue(cr.isUnderflow());
+        Assert.assertFalse(bb.hasRemaining());
+        Assert.assertEquals(expected, result.toString());
+    }
+
+
     private void doTest(CharsetDecoder decoder, Utf8TestCase testCase,
             int flags) {
 
