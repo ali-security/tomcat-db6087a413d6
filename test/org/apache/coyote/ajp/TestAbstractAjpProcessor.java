@@ -33,13 +33,26 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.junit.Assert;
+import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.connector.Connector;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 
 public class TestAbstractAjpProcessor extends TomcatBaseTest {
+
+    @Before
+    @Override
+    public void setUp() throws Exception {
+        super.setUp();
+
+        Connector c = getTomcatInstance().getConnector();
+        c.setProperty("secretRequired", "false");
+        c.setProperty("allowedRequestAttributesPattern", "MYATTRIBUTE.*");
+    }
+
 
     @Override
     protected String getProtocol() {
@@ -486,6 +499,67 @@ public class TestAbstractAjpProcessor extends TomcatBaseTest {
         desc.putRequestInfo("REQUEST-URI", "/testLargeBody");
         doSnoopTest(desc);
     }
+
+    @Test
+    public void testArbitraryRequestAttributeRejected() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        tomcat.start();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "helloWorld", new HelloWorldServlet());
+        ctx.addServletMappingDecoded("/", "helloWorld");
+
+        SimpleAjpClient ajpClient = new SimpleAjpClient();
+
+        ajpClient.setPort(getPort());
+
+        // Attribute not matching allowedRequestAttributesPattern (Ghostcat)
+        ajpClient.connect();
+        validateCpong(ajpClient.cping());
+
+        TesterAjpMessage forwardMessage = ajpClient.createForwardMessage();
+        forwardMessage.addAttribute("javax.servlet.include.request_uri", "/WEB-INF/web.xml");
+        forwardMessage.end();
+
+        TesterAjpMessage responseHeaders = ajpClient.sendMessage(forwardMessage);
+        validateResponseHeaders(responseHeaders, 403, "403");
+        validateResponseEnd(ajpClient.readMessage(), false);
+
+        // Attribute matching allowedRequestAttributesPattern
+        ajpClient.connect();
+        validateCpong(ajpClient.cping());
+
+        forwardMessage = ajpClient.createForwardMessage();
+        forwardMessage.addAttribute("MYATTRIBUTE1", "value");
+        forwardMessage.end();
+
+        responseHeaders = ajpClient.sendMessage(forwardMessage);
+        validateResponseHeaders(responseHeaders, 200, "200");
+        TesterAjpMessage responseBody = ajpClient.readMessage();
+        validateResponseBody(responseBody, HelloWorldServlet.RESPONSE_TEXT);
+        validateResponseEnd(ajpClient.readMessage(), true);
+
+        ajpClient.disconnect();
+    }
+
+
+    @Test
+    public void testSecretRequiredWithoutSecretFailsToStart() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        Connector c = tomcat.getConnector();
+        c.setProperty("secretRequired", "true");
+        AbstractAjpProtocol<?> protocol = (AbstractAjpProtocol<?>) c.getProtocolHandler();
+        // The secret check runs before the endpoint is started
+        try {
+            protocol.start();
+            Assert.fail("AJP connector started with secretRequired=true and no secret");
+        } catch (IllegalArgumentException expected) {
+            // Expected
+        }
+    }
+
 
     @Test
     public void testSecret() throws Exception {
