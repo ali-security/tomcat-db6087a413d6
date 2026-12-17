@@ -201,6 +201,99 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
 
 
     @Test
+    public void testTrailingHeaderNameNotToken() throws Exception {
+        // '@' is not a token character so is not permitted in a header name
+        doTestTrailingHeaderValidation("x@trailer: Test", false, null);
+    }
+
+
+    @Test
+    public void testTrailingHeaderNameWithSpace() throws Exception {
+        // White space is not permitted between the header name and the colon
+        doTestTrailingHeaderValidation("x-trailer1 : Test", false, null);
+    }
+
+
+    @Test
+    public void testTrailingHeaderValueControlCharacter() throws Exception {
+        // Control characters (other than HT) are not permitted in header values
+        doTestTrailingHeaderValidation("x-trailer1: Test\u0000Value", false, null);
+    }
+
+
+    @Test
+    public void testTrailingHeaderValueControlCharacterVT() throws Exception {
+        doTestTrailingHeaderValidation("x-trailer1: Test\u000bValue", false, null);
+    }
+
+
+    @Test
+    public void testTrailingHeaderValueDel() throws Exception {
+        doTestTrailingHeaderValidation("x-trailer1: Test\u007fValue", false, null);
+    }
+
+
+    @Test
+    public void testTrailingHeaderValueHT() throws Exception {
+        // HT is permitted in header values
+        doTestTrailingHeaderValidation("x-trailer1: Test\tValue", true,
+                "nullnull7Test\tValuenull");
+    }
+
+
+    private void doTestTrailingHeaderValidation(String trailer, boolean expectPass,
+            String expectedBody) throws Exception {
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        // Configure allowed trailer headers
+        tomcat.getConnector().setProperty("allowedTrailerHeaders", "X-Trailer1,X-Trailer2");
+
+        EchoHeaderServlet servlet = new EchoHeaderServlet(expectPass);
+        Tomcat.addServlet(ctx, "servlet", servlet);
+        ctx.addServletMappingDecoded("/", "servlet");
+
+        tomcat.start();
+
+        String[] request = new String[]{
+            "POST /echo-params.jsp HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: any" + SimpleHttpClient.CRLF +
+            "Transfer-encoding: chunked" + SimpleHttpClient.CRLF +
+            "Content-Type: application/x-www-form-urlencoded" +
+                    SimpleHttpClient.CRLF +
+            "Connection: close" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF +
+            "3" + SimpleHttpClient.CRLF +
+            "a=0" + SimpleHttpClient.CRLF +
+            "4" + SimpleHttpClient.CRLF +
+            "&b=1" + SimpleHttpClient.CRLF +
+            "0" + SimpleHttpClient.CRLF +
+            trailer + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF };
+
+        TrailerClient client =
+                new TrailerClient(tomcat.getConnector().getLocalPort());
+        client.setRequest(request);
+
+        client.connect();
+        client.processRequest();
+
+        if (expectPass) {
+            Assert.assertTrue(client.getResponseLine(), client.isResponse200());
+            Assert.assertEquals(expectedBody, client.getResponseBody());
+            Assert.assertFalse(servlet.getExceptionDuringRead());
+        } else {
+            // Expected to fail because of the invalid trailer header
+            Assert.assertTrue(client.getResponseLine(), client.isResponse500());
+            Assert.assertTrue(servlet.getExceptionDuringRead());
+        }
+    }
+
+
+    @Test
     public void testExtensionSizeLimitOneBelow() throws Exception {
         doTestExtensionSizeLimit(EXT_SIZE_LIMIT - 1, true);
     }

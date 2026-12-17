@@ -25,4 +25,22 @@ public class TestHttpParser {
     public void testTokenDel() {
         Assert.assertFalse("DEL is not a token", HttpParser.isToken(127));
     }
+
+
+    @Test
+    public void testControl() {
+        for (int i = 0; i < 32; i++) {
+            Assert.assertTrue(Integer.toString(i), HttpParser.isControl(i));
+        }
+        Assert.assertTrue("DEL is a control character", HttpParser.isControl(127));
+        Assert.assertFalse(HttpParser.isControl(' '));
+        Assert.assertFalse(HttpParser.isControl('a'));
+        Assert.assertFalse(HttpParser.isControl('~'));
+        // obs-text (negative bytes) and values outside the ASCII range are not
+        // control characters
+        Assert.assertFalse(HttpParser.isControl(-1));
+        Assert.assertFalse(HttpParser.isControl(-128));
+        Assert.assertFalse(HttpParser.isControl(128));
+        Assert.assertFalse(HttpParser.isControl(255));
+    }
 }
