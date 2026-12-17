@@ -25,6 +25,7 @@ import javax.naming.directory.SearchResult;
 import org.junit.Assert;
 import org.junit.Test;
 
+import org.apache.juli.logging.LogFactory;
 import org.easymock.Capture;
 import org.easymock.EasyMock;
 
@@ -116,6 +117,8 @@ public class TestJNDIRealmFilterEscape {
     private String doRoleSearch(String roleSearch, String username, String dn,
             String userRoleId) throws Exception {
         JNDIRealm realm = new JNDIRealm();
+        // Normally set when the Realm is associated with a container
+        realm.containerLog = LogFactory.getLog(JNDIRealm.class);
         realm.setRoleSearch(roleSearch);
         realm.setRoleName("cn");
 
