@@ -30,7 +30,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.Session;
 import org.apache.catalina.Valve;
+import org.apache.catalina.session.StandardSession;
 import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.TesterServlet;
@@ -303,6 +305,42 @@ public class TestFormAuthenticator extends TomcatBaseTest {
     @Test
     public void testSessionFixationOnLoginNoCache() throws Exception {
         doTestSessionFixationOnLogin(false);
+    }
+
+
+    /*
+     * The URL used to redirect the user back to the original request after a
+     * successful login must never be a protocol relative URL (i.e. start with
+     * "//") else a request such as "//attacker.example/" could be used to
+     * redirect the user to a different host (open redirect).
+     */
+    @Test
+    public void testSavedRequestURLNotProtocolRelative() {
+        doTestSavedRequestURL("//attacker.example/path", null,
+                "/attacker.example/path");
+        doTestSavedRequestURL("///attacker.example/path", "a=b",
+                "/attacker.example/path?a=b");
+        doTestSavedRequestURL("//", null, "/");
+        doTestSavedRequestURL("/", null, "/");
+        doTestSavedRequestURL("/examples/protected", "a=b",
+                "/examples/protected?a=b");
+        doTestSavedRequestURL("/examples//protected", null,
+                "/examples//protected");
+    }
+
+
+    private void doTestSavedRequestURL(String requestURI, String queryString,
+            String expected) {
+        SavedRequest saved = new SavedRequest();
+        saved.setRequestURI(requestURI);
+        saved.setQueryString(queryString);
+        Session session = new StandardSession(null);
+        session.setNote(Constants.FORM_REQUEST_NOTE, saved);
+
+        String location = new FormAuthenticator().savedRequestURL(session);
+
+        Assert.assertEquals(expected, location);
+        Assert.assertFalse(location, location.startsWith("//"));
     }
 
 
