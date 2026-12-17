@@ -17,7 +17,11 @@
 package org.apache.catalina.servlets;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.Hashtable;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -146,6 +150,104 @@ public class TestWebdavServlet extends TomcatBaseTest {
         Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, rc);
 
     }
+
+    /*
+     * The recursive copy used by COPY and MOVE must not copy WEB-INF or
+     * META-INF content to a publicly accessible location.
+     */
+    @Test
+    public void testCopySkipsSpecialPaths() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        File docBase = createCopyDocBase();
+        Context ctxt = tomcat.addContext("", docBase.getAbsolutePath());
+        WebdavServlet servlet = new WebdavServlet();
+        Wrapper wrapper = Tomcat.addServlet(ctxt, "webdav", servlet);
+        wrapper.addInitParameter("readonly", "false");
+        wrapper.setLoadOnStartup(1);
+        ctxt.addServletMappingDecoded("/*", "webdav");
+        tomcat.start();
+
+        doTestCopySpecialPath(servlet, docBase, "/WEB-INF", "/stolen-web-inf");
+        doTestCopySpecialPath(servlet, docBase, "/WEB-INF/secret.txt", "/stolen-secret.txt");
+        doTestCopySpecialPath(servlet, docBase, "/META-INF", "/stolen-meta-inf");
+    }
+
+
+    @Test
+    public void testCopySpecialPathsAllowed() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        File docBase = createCopyDocBase();
+        Context ctxt = tomcat.addContext("", docBase.getAbsolutePath());
+        WebdavServlet servlet = new WebdavServlet();
+        Wrapper wrapper = Tomcat.addServlet(ctxt, "webdav", servlet);
+        wrapper.addInitParameter("readonly", "false");
+        wrapper.addInitParameter("allowSpecialPaths", "true");
+        wrapper.setLoadOnStartup(1);
+        ctxt.addServletMappingDecoded("/*", "webdav");
+        tomcat.start();
+
+        Hashtable<String,Integer> errorList = new Hashtable<>();
+        Assert.assertTrue(invokeCopyResource(servlet, errorList, "/WEB-INF", "/copied"));
+        Assert.assertTrue(errorList.isEmpty());
+        Assert.assertTrue(new File(docBase, "copied/secret.txt").isFile());
+    }
+
+
+    @Test
+    public void testCopyNonSpecialPath() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        File docBase = createCopyDocBase();
+        Context ctxt = tomcat.addContext("", docBase.getAbsolutePath());
+        WebdavServlet servlet = new WebdavServlet();
+        Wrapper wrapper = Tomcat.addServlet(ctxt, "webdav", servlet);
+        wrapper.addInitParameter("readonly", "false");
+        wrapper.setLoadOnStartup(1);
+        ctxt.addServletMappingDecoded("/*", "webdav");
+        tomcat.start();
+
+        Hashtable<String,Integer> errorList = new Hashtable<>();
+        Assert.assertTrue(invokeCopyResource(servlet, errorList, "/public", "/public-copy"));
+        Assert.assertTrue(errorList.isEmpty());
+        Assert.assertTrue(new File(docBase, "public-copy/index.txt").isFile());
+    }
+
+
+    private void doTestCopySpecialPath(WebdavServlet servlet, File docBase, String source, String dest)
+            throws Exception {
+        Hashtable<String,Integer> errorList = new Hashtable<>();
+        Assert.assertTrue(invokeCopyResource(servlet, errorList, source, dest));
+        Assert.assertTrue(errorList.isEmpty());
+        File destFile = new File(docBase, dest.substring(1));
+        Assert.assertFalse("Special path content was copied to " + dest, destFile.exists());
+    }
+
+
+    private File createCopyDocBase() throws IOException {
+        File docBase = new File(getTemporaryDirectory(), "webdav-copy-" + System.nanoTime());
+        addDeleteOnTearDown(docBase);
+        writeFile(new File(docBase, "WEB-INF/secret.txt"), "secret");
+        writeFile(new File(docBase, "META-INF/context.txt"), "secret");
+        writeFile(new File(docBase, "public/index.txt"), "public");
+        return docBase;
+    }
+
+
+    private static void writeFile(File file, String content) throws IOException {
+        Assert.assertTrue(file.getParentFile().isDirectory() || file.getParentFile().mkdirs());
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(content.getBytes(StandardCharsets.ISO_8859_1));
+        }
+    }
+
+
+    private static boolean invokeCopyResource(WebdavServlet servlet, Hashtable<String,Integer> errorList,
+            String source, String dest) throws Exception {
+        Method copyResource = WebdavServlet.class.getDeclaredMethod("copyResource", Hashtable.class,
+                String.class, String.class);
+        copyResource.setAccessible(true);
+        return ((Boolean) copyResource.invoke(servlet, errorList, source, dest)).booleanValue();
+    }
+
 
     public static int getUrl(String path, ByteChunk out,
             Map<String, List<String>> resHead) throws IOException {
