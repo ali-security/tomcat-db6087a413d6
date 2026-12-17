@@ -724,8 +724,8 @@ public class TestHttp11InputBuffer extends TomcatBaseTest {
         client.doRequest();
         // The rejected request is answered with a status line as no error
         // page body is generated for requests rejected at this stage
-        assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
-        assertTrue(client.isResponseBodyOK());
+        Assert.assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
+        Assert.assertTrue(client.isResponseBodyOK());
     }
 
 
@@ -740,8 +740,8 @@ public class TestHttp11InputBuffer extends TomcatBaseTest {
         client.doRequest();
         // The rejected request is answered with a status line as no error
         // page body is generated for requests rejected at this stage
-        assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
-        assertTrue(client.isResponseBodyOK());
+        Assert.assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
+        Assert.assertTrue(client.isResponseBodyOK());
     }
 
 
@@ -770,9 +770,9 @@ public class TestHttp11InputBuffer extends TomcatBaseTest {
         client.disconnect();
 
         // The application must not see a non-GET HTTP/0.9 request
-        assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
-        assertFalse(client.getResponseBody(), client.getResponseBody().contains("OK"));
-        assertFalse(servlet.invoked);
+        Assert.assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
+        Assert.assertFalse(client.getResponseBody(), client.getResponseBody().contains("OK"));
+        Assert.assertFalse(servlet.invoked);
     }
 
 
