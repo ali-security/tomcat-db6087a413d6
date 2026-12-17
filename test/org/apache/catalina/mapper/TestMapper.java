@@ -306,6 +306,53 @@ public class TestMapper extends LoggingBaseTest {
     }
 
     @Test
+    public void testMapHostTrailingPeriod() throws Exception {
+        MappingData mappingData = new MappingData();
+        MessageBytes host = MessageBytes.newInstance();
+        // Absolute (fully qualified) host name
+        host.setString("iowejoiejfoiew.");
+        MessageBytes uri = MessageBytes.newInstance();
+        uri.setString("/foo/bar/blah/bobou/foo");
+        uri.toChars();
+        uri.getCharChunk().setLimit(-1);
+
+        mapper.map(host, uri, null, mappingData);
+        Assert.assertEquals("blah7", mappingData.host.getName());
+        Assert.assertEquals("context2", mappingData.context.getName());
+        // The host name must be restored after mapping
+        Assert.assertEquals("iowejoiejfoiew.", host.toString());
+
+        mappingData.recycle();
+        host.recycle();
+        host.setString("qwerty.net.");
+        mapper.map(host, uri, null, mappingData);
+        Assert.assertEquals("blah15", mappingData.host.getName());
+        Assert.assertEquals("qwerty.net.", host.toString());
+
+        mappingData.recycle();
+        host.recycle();
+        host.setString("foo.net.");
+        mapper.map(host, uri, null, mappingData);
+        Assert.assertEquals("blah16", mappingData.host.getName());
+        Assert.assertEquals("foo.net.", host.toString());
+    }
+
+    @Test
+    public void testMapEmptyHost() throws Exception {
+        MappingData mappingData = new MappingData();
+        MessageBytes host = MessageBytes.newInstance();
+        host.setString("");
+        MessageBytes uri = MessageBytes.newInstance();
+        uri.setString("/foo/bar/blah/bobou/foo");
+        uri.toChars();
+        uri.getCharChunk().setLimit(-1);
+
+        // Falls back to the default host
+        mapper.map(host, uri, null, mappingData);
+        Assert.assertEquals("blah3", mappingData.host.getName());
+    }
+
+    @Test
     public void testAddRemoveContextVersion() throws Exception {
         final String hostName = "iowejoiejfoiew";
         final int iowPos = 4;

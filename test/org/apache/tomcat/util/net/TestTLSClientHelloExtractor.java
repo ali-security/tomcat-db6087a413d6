@@ -18,6 +18,7 @@ package org.apache.tomcat.util.net;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -70,6 +71,61 @@ public class TestTLSClientHelloExtractor {
         testInput.put((byte) 0);
 
         doTestInputNeedRead(testInput);
+    }
+
+
+    @Test
+    public void testSniHostNameConvertedToLowerCase() throws IOException {
+        // SSLHostConfig names are stored in lower case so the SNI value must be
+        // too, else a mixed case SNI value selects the default SSLHostConfig
+        Assert.assertEquals("localhost", extractSni("LocalHost"));
+    }
+
+
+    @Test(expected=IOException.class)
+    public void testSniHostNameTrailingPeriod() throws IOException {
+        // RFC 6066: the host name must not include a trailing period
+        extractSni("localhost.");
+    }
+
+
+    private String extractSni(String hostName) throws IOException {
+        byte[] host = hostName.getBytes(StandardCharsets.US_ASCII);
+        byte[] sni = extension(0, vector16(concat(new byte[] { 0 }, vector16(host))));
+
+        byte[] body = concat(new byte[] { 3, 3 }, new byte[32], new byte[] { 0 }, vector16(new byte[] { 0x00, 0x2F }),
+                new byte[] { 1, 0 }, vector16(sni));
+        byte[] handshake = concat(new byte[] { 1, 0, (byte) (body.length >> 8), (byte) body.length }, body);
+        byte[] record = concat(new byte[] { 22, 3, 1 }, vector16(handshake));
+
+        ByteBuffer testInput = ByteBuffer.allocate(1024);
+        testInput.put(record);
+        TLSClientHelloExtractor extractor = new TLSClientHelloExtractor(testInput);
+
+        Assert.assertEquals(ExtractorResult.COMPLETE, extractor.getResult());
+        return extractor.getSNIValue();
+    }
+
+
+    private static byte[] extension(int type, byte[] data) {
+        return concat(new byte[] { (byte) (type >> 8), (byte) type }, vector16(data));
+    }
+
+
+    private static byte[] vector16(byte[] data) {
+        return concat(new byte[] { (byte) (data.length >> 8), (byte) data.length }, data);
+    }
+
+
+    private static byte[] concat(byte[]... parts) {
+        ByteBuffer bb = ByteBuffer.allocate(1024);
+        for (byte[] part : parts) {
+            bb.put(part);
+        }
+        byte[] result = new byte[bb.position()];
+        bb.flip();
+        bb.get(result);
+        return result;
     }
 
 
