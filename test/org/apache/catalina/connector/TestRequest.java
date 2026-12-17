@@ -972,7 +972,7 @@ public class TestRequest extends TomcatBaseTest {
 
     @Test
     public void testRecycleWithFailingPartDelete() {
-        Request request = new Request();
+        Request request = new TesterRequest();
         request.setCoyoteRequest(new org.apache.coyote.Request());
 
         // State from the current request that must not leak into the next

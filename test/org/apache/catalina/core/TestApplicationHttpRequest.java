@@ -35,6 +35,7 @@ import org.apache.catalina.connector.Request;
 import org.apache.catalina.session.StandardSession;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
+import org.apache.tomcat.unittest.TesterRequest;
 import org.apache.tomcat.util.ExceptionUtils;
 import org.apache.tomcat.util.buf.ByteChunk;
 
@@ -360,7 +361,7 @@ public class TestApplicationHttpRequest extends TomcatBaseTest {
 
     @Test
     public void testRecycleWithFailingSessionEndAccess() {
-        Request connectorRequest = new Request();
+        Request connectorRequest = new TesterRequest();
         connectorRequest.setCoyoteRequest(new org.apache.coyote.Request());
 
         ApplicationHttpRequest request = new ApplicationHttpRequest(
