@@ -235,6 +235,68 @@ public class TestStandardWrapper extends TomcatBaseTest {
         Assert.assertTrue(bc.toString().contains("00-OK"));
     }
 
+    /*
+     * Security constraints defined via @ServletSecurity apply to the URL
+     * patterns of the annotated Servlet. They must be in force from web
+     * application start, not only once the annotated Servlet has been loaded,
+     * else a request for a URL covered by those patterns but mapped to a
+     * different Servlet bypasses them.
+     */
+    @Test
+    public void testSecurityAnnotationsAppliedBeforeServletLoad() throws Exception {
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "deny", DenyAllServlet.class.getName());
+        ctx.addServletMappingDecoded("/protected/*", "deny");
+
+        Tomcat.addServlet(ctx, "other", TestServlet.class.getName());
+        ctx.addServletMappingDecoded("/protected/other", "other");
+
+        tomcat.start();
+
+        doTestSecurityAnnotationsAppliedBeforeServletLoad();
+    }
+
+    @Test
+    public void testSecurityAnnotationsAddServletAppliedBeforeServletLoad()
+            throws Exception {
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        ctx.addServletContainerInitializer(new SCIServletClassName(), null);
+
+        tomcat.start();
+
+        doTestSecurityAnnotationsAppliedBeforeServletLoad();
+    }
+
+    private void doTestSecurityAnnotationsAppliedBeforeServletLoad()
+            throws Exception {
+        // Request the un-annotated Servlet first, before the annotated Servlet
+        // has been loaded. The constraint for /protected/* must still apply.
+        ByteChunk bc = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/protected/other",
+                bc, null, null);
+
+        Assert.assertTrue(bc.getLength() > 0);
+        Assert.assertEquals(403, rc);
+
+        bc.recycle();
+
+        rc = getUrl("http://localhost:" + getPort() + "/protected/deny",
+                bc, null, null);
+
+        Assert.assertTrue(bc.getLength() > 0);
+        Assert.assertEquals(403, rc);
+    }
+
     private void doTestSecurityAnnotationsAddServlet(boolean useCreateServlet)
             throws Exception {
 
@@ -401,6 +463,21 @@ public class TestStandardWrapper extends TomcatBaseTest {
             }
             ServletRegistration.Dynamic r = ctx.addServlet("servlet", s);
             r.addMapping("/");
+        }
+    }
+
+    public static class SCIServletClassName implements ServletContainerInitializer {
+
+        @Override
+        public void onStartup(Set<Class<?>> c, ServletContext ctx)
+                throws ServletException {
+            ServletRegistration.Dynamic deny =
+                    ctx.addServlet("deny", DenyAllServlet.class.getName());
+            deny.addMapping("/protected/*");
+
+            ServletRegistration.Dynamic other =
+                    ctx.addServlet("other", TestServlet.class.getName());
+            other.addMapping("/protected/other");
         }
     }
 
