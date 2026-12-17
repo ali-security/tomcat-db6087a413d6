@@ -1513,12 +1513,6 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
             // frame in which case this is the first time it is counted as
             // active.
             stream.incrementActiveRemoteStreamCount();
-            if (localSettings.getMaxConcurrentStreams() < activeRemoteStreamCount.get()) {
-                decrementActiveRemoteStreamCount(stream);
-                throw new StreamException(sm.getString("upgradeHandler.tooManyRemoteStreams",
-                        Long.toString(localSettings.getMaxConcurrentStreams())),
-                        Http2Error.REFUSED_STREAM, streamId);
-            }
             return stream;
         } else {
             if (log.isDebugEnabled()) {
@@ -1566,11 +1560,24 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
 
 
     @Override
-    public void headersEnd(int streamId) throws ConnectionException {
+    public void headersEnd(int streamId) throws Http2Exception {
         setMaxProcessedStream(streamId);
         Stream stream = getStream(streamId, connectionState.get().isNewStreamAllowed());
         if (stream != null && stream.isActive()) {
             if (stream.receivedEndOfHeaders()) {
+
+                // The stream was added to the count of active streams when
+                // the headers started. The limit is only enforced once all
+                // of the headers have been read (and decoded) so the HPACK
+                // state remains consistent if the stream is refused.
+                if (localSettings.getMaxConcurrentStreams() < activeRemoteStreamCount.get()) {
+                    decrementActiveRemoteStreamCount(stream);
+                    // Ignoring maxConcurrentStreams increases the overhead count
+                    increaseOverheadCount(overheadCountFactor);
+                    throw new StreamException(sm.getString("upgradeHandler.tooManyRemoteStreams",
+                            Long.toString(localSettings.getMaxConcurrentStreams())),
+                            Http2Error.REFUSED_STREAM, streamId);
+                }
                 // Valid new stream reduces the overhead count
                 reduceOverheadCount();
                 processStreamOnContainerThread(stream);
